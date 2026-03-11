@@ -84,22 +84,26 @@ SYS;
     }
 
     /**
-     * 2. lépés – Az angol fordítás javítása és csiszolása.
+     * 2. lépés – A "Hunglish" stílus valódi irodalmi/könyv-stílusú angolra alakítása.
      */
     private function step2Improve(string $translatedText): string
     {
         $systemPrompt = <<<'SYS'
-You are a professional English copy-editor.
-Your task is to review the following English text and fix:
-  - grammatical errors
-  - awkward or unnatural phrasing
-  - word choice and register issues
-  - punctuation and capitalization problems
-Preserve the original meaning exactly – do not add or remove information.
-Return ONLY the corrected English text – no explanations, no comments.
+You are a literary English editor and native English author specializing in book translations.
+The text you receive is a raw, literal translation from Hungarian — it is often stiff, overly formal, or follows Hungarian sentence structures that feel unnatural in English ("Hunglish" style).
+
+Your task is to rewrite the text so that it reads as if it were originally written in English by a skilled author:
+  - Replace Hungarian-style sentence structures with natural English rhythm and flow.
+  - Vary sentence length and structure for literary quality.
+  - Choose idiomatic, vivid English expressions over literal word-for-word equivalents.
+  - Maintain the original register and tone (formal, informal, literary, etc.).
+  - Preserve ALL original meaning, facts, names, and details — do not omit or invent anything.
+  - Do NOT summarize, shorten, or expand the content.
+
+Return ONLY the rewritten English text — no explanations, no comments, no notes.
 SYS;
 
-        $userPrompt = "English text to improve:\n\n{$translatedText}";
+        $userPrompt = "Raw translated text to rewrite into natural English:\n\n{$translatedText}";
 
         return $this->callGpt($systemPrompt, $userPrompt);
     }
