@@ -15,26 +15,54 @@ final class TranslationResult
 }
 
 /**
+ * Egy lépés konfigurációja: modell + temperature.
+ */
+final class StepConfig
+{
+    public function __construct(
+        public readonly string $model,
+        public readonly float  $temperature = 0.2,
+    ) {}
+}
+
+/**
  * HuToEnTranslator
  *
  * GPT API segítségével három lépésben fordítja le a magyar szöveget angolra:
- *   1. lépés – Lefordítja a magyar szöveget angolra a lehető legjobban.
- *   2. lépés – Javítja a lefordított angol szöveget (nyelvtan, folyékonyság).
- *   3. lépés – Összehasonlítja az eredeti magyart és az angolt;
- *              ha komoly eltérést talál, kijavítja a végső fordítást.
+ *   1. lépés – Nyers fordítás (gpt-4o): lehető legpontosabb magyar → angol.
+ *   2. lépés – Irodalmi átírás (gpt-4.5): Hunglish → természetes, könyv-stílusú angol.
+ *   3. lépés – Összehasonlítás + korrekció (gpt-4.5): komoly eltérés esetén javítás.
+ *
+ * Minden lépés modellje és temperature-je külön-külön beállítható a StepConfig osztállyal.
  */
 class HuToEnTranslator
 {
     private const API_URL = 'https://api.openai.com/v1/chat/completions';
 
+    private StepConfig $step1Config;
+    private StepConfig $step2Config;
+    private StepConfig $step3Config;
+
+    /**
+     * @param string          $apiKey       OpenAI API kulcs.
+     * @param StepConfig|null $step1Config  1. lépés beállításai (alapért.: gpt-4o, temp 0.1).
+     * @param StepConfig|null $step2Config  2. lépés beállításai (alapért.: gpt-4.5, temp 0.4).
+     * @param StepConfig|null $step3Config  3. lépés beállításai (alapért.: gpt-4.5, temp 0.1).
+     */
     public function __construct(
         private readonly string $apiKey,
-        private readonly string $model = 'gpt-4o',
-        private readonly float  $temperature = 0.2,
+        ?StepConfig $step1Config = null,
+        ?StepConfig $step2Config = null,
+        ?StepConfig $step3Config = null,
     ) {
         if (empty($this->apiKey)) {
             throw new InvalidArgumentException('Az OPENAI_API_KEY nincs beállítva.');
         }
+
+        // Alapértelmezett modellek lépésenként
+        $this->step1Config = $step1Config ?? new StepConfig(model: 'gpt-4o', temperature: 0.1);
+        $this->step2Config = $step2Config ?? new StepConfig(model: 'gpt-5',  temperature: 0.4);
+        $this->step3Config = $step3Config ?? new StepConfig(model: 'o3',     temperature: 1);
     }
 
     // ------------------------------------------------------------------ //
@@ -56,7 +84,7 @@ class HuToEnTranslator
         }
 
         $step1 = $this->step1Translate($hungarianText);
-        $step2 = $this->step2Improve($step1);
+        $step2 = $this->step2LiteraryRewrite($step1);
         $step3 = $this->step3CompareAndFix($hungarianText, $step2);
 
         return new TranslationResult($step1, $step2, $step3);
@@ -67,26 +95,26 @@ class HuToEnTranslator
     // ------------------------------------------------------------------ //
 
     /**
-     * 1. lépés – Magyar → Angol fordítás.
+     * 1. lépés – Magyar → Angol pontos nyers fordítás.
      */
     private function step1Translate(string $text): string
     {
         $systemPrompt = <<<'SYS'
 You are a professional Hungarian-to-English translator.
-Your only task is to translate the given Hungarian text into English as accurately, naturally, and completely as possible.
-Preserve the original tone, style, and all details.
+Your only task is to translate the given Hungarian text into English as accurately and completely as possible.
+Preserve all details, names, numbers, and the original tone.
 Return ONLY the translated text – no explanations, no comments, no extra content.
 SYS;
 
         $userPrompt = "Hungarian text to translate:\n\n{$text}";
 
-        return $this->callGpt($systemPrompt, $userPrompt);
+        return $this->callGpt($systemPrompt, $userPrompt, $this->step1Config);
     }
 
     /**
-     * 2. lépés – A "Hunglish" stílus valódi irodalmi/könyv-stílusú angolra alakítása.
+     * 2. lépés – Hunglish → természetes, irodalmi könyv-stílusú angol átírás.
      */
-    private function step2Improve(string $translatedText): string
+    private function step2LiteraryRewrite(string $translatedText): string
     {
         $systemPrompt = <<<'SYS'
 You are a literary English editor and native English author specializing in book translations.
@@ -103,9 +131,9 @@ Your task is to rewrite the text so that it reads as if it were originally writt
 Return ONLY the rewritten English text — no explanations, no comments, no notes.
 SYS;
 
-        $userPrompt = "Raw translated text to rewrite into natural English:\n\n{$translatedText}";
+        $userPrompt = "Raw translated text to rewrite into natural literary English:\n\n{$translatedText}";
 
-        return $this->callGpt($systemPrompt, $userPrompt);
+        return $this->callGpt($systemPrompt, $userPrompt, $this->step2Config);
     }
 
     /**
@@ -122,7 +150,7 @@ Check for:
   - Significant meaning shifts or mistranslations
   - Incorrect names, numbers, or facts
 
-If you find serious discrepancies, return a corrected English translation that faithfully reflects the Hungarian original.
+If you find serious discrepancies, return a corrected English translation that faithfully reflects the Hungarian original while preserving natural literary English style.
 If the translation is accurate, return it unchanged.
 Return ONLY the final English text – no explanations, no comments, no evaluation.
 SYS;
@@ -135,7 +163,7 @@ English translation:
 {$englishTranslation}
 TEXT;
 
-        return $this->callGpt($systemPrompt, $userPrompt);
+        return $this->callGpt($systemPrompt, $userPrompt, $this->step3Config);
     }
 
     // ------------------------------------------------------------------ //
@@ -143,20 +171,35 @@ TEXT;
     // ------------------------------------------------------------------ //
 
     /**
+     * Az o1/o3/gpt-5 modellek nem támogatnak egyedi temperature értéket.
+     * Ezekhez a paramétert teljesen el kell hagyni a payload-ból.
+     */
+    private function supportsTemperature(string $model): bool
+    {
+        // o1, o1-mini, o3, o3-mini, gpt-5 stb. csak az alapértelmezett (1) értéket fogadják el
+        return !preg_match('/^(o\d|gpt-5)/i', $model);
+    }
+
+    /**
      * Egy chat-completion kérés küldése az OpenAI API-nak.
      *
      * @throws RuntimeException  Ha a hálózati kérés vagy az API hibát jelez.
      */
-    private function callGpt(string $systemPrompt, string $userPrompt): string
+    private function callGpt(string $systemPrompt, string $userPrompt, StepConfig $config): string
     {
-        $payload = json_encode([
-            'model'       => $this->model,
-            'temperature' => $this->temperature,
-            'messages'    => [
+        $body = [
+            'model'    => $config->model,
+            'messages' => [
                 ['role' => 'system', 'content' => $systemPrompt],
                 ['role' => 'user',   'content' => $userPrompt],
             ],
-        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+        ];
+
+        if ($this->supportsTemperature($config->model)) {
+            $body['temperature'] = $config->temperature;
+        }
+
+        $payload = json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
 
         $ch = curl_init(self::API_URL);
 
@@ -168,7 +211,7 @@ TEXT;
                 'Content-Type: application/json',
                 'Authorization: Bearer ' . $this->apiKey,
             ],
-            CURLOPT_TIMEOUT        => 60,
+            CURLOPT_TIMEOUT        => 120,
         ]);
 
         $response = curl_exec($ch);

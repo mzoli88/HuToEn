@@ -19,8 +19,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         try {
             $apiKey     = getenv('OPENAI_API_KEY') ?: '';
-            $model      = getenv('OPENAI_MODEL')   ?: 'gpt-4o';
-            $translator = new HuToEnTranslator($apiKey, $model);
+            $translator = new HuToEnTranslator(
+                apiKey:      $apiKey,
+                step1Config: new StepConfig(
+                    model:       getenv('STEP1_MODEL')       ?: 'gpt-4o',
+                    temperature: (float)(getenv('STEP1_TEMPERATURE') ?: 0.1),
+                ),
+                step2Config: new StepConfig(
+                    model:       getenv('STEP2_MODEL')       ?: 'gpt-5',
+                    temperature: (float)(getenv('STEP2_TEMPERATURE') ?: 0.4),
+                ),
+                step3Config: new StepConfig(
+                    model:       getenv('STEP3_MODEL')       ?: 'o3',
+                    temperature: (float)(getenv('STEP3_TEMPERATURE') ?: 1),
+                ),
+            );
             $result     = $translator->translate($inputText);
         } catch (Throwable $e) {
             $error = htmlspecialchars($e->getMessage(), ENT_QUOTES, 'UTF-8');
